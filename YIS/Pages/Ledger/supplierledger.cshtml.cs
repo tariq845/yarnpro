@@ -63,9 +63,8 @@ namespace YIS.Pages.Ledger
             var supIdStr = SupplierId.ToString();
 
             // 1. Calculate Opening Balance
-            // For PUR: Show Debit (Purchase side)
-            // For PV: Show Credit (Bank side)
-            // Logic: Balance = Previous + Debit - Credit
+            // Supplier is a Liability (Creditor): Credit (PUR) increases payable, Debit (PV/DN) decreases payable
+            // Logic: Balance = Previous + Credit - Debit
             var purPre = await (from t in _context.Transactions
                                 join e in _context.Entries on t.EntryId equals e.EntryId
                                 where t.UcpId == ucpId && t.TransType == "PUR"
@@ -315,8 +314,8 @@ namespace YIS.Pages.Ledger
                         SodaEntryId = sodaEntryId,
                         SodaUrl = sodaUrl,
                         Items = items,
-                        Debit = (double?)totalInvoiceAmt,
-                        Credit = (double?)0,
+                        Debit = (double?)0,
+                        Credit = (double?)totalInvoiceAmt,
                         EntryDate = first.EntryDate
                     };
                 }).ToList();
@@ -346,8 +345,8 @@ namespace YIS.Pages.Ledger
                         SodaEntryId = (long?)null,
                         SodaUrl = (string?)null,
                         Items = new List<LedgerItemDetail>(),
-                        Debit = (double?)0,
-                        Credit = (double?)totalPaymentAmt,
+                        Debit = (double?)totalPaymentAmt,
+                        Credit = (double?)0,
                         EntryDate = first.EntryDate
                     };
                 }).ToList();
@@ -399,8 +398,8 @@ namespace YIS.Pages.Ledger
                         SodaEntryId = (long?)null,
                         SodaUrl = (string?)null,
                         Items = items,
-                        Debit = (double?)0,
-                        Credit = (double?)totalReturnAmt,
+                        Debit = (double?)totalReturnAmt,
+                        Credit = (double?)0,
                         EntryDate = first.EntryDate
                     };
                 }).ToList();
@@ -430,9 +429,9 @@ namespace YIS.Pages.Ledger
             {
                 double credit = t.Credit ?? 0;
                 double debit = t.Debit ?? 0;
-                // Supplier Ledger: Previous + Debit - Credit
-                // PUR (Debit) increases balance, PV/DN (Credit) decreases balance
-                currentBalance = currentBalance + debit - credit;
+                // Supplier Ledger (Liability / Payable): Previous + Credit - Debit
+                // PUR (Credit) increases payable balance, PV/DN (Debit) decreases payable balance
+                currentBalance = currentBalance + credit - debit;
 
                 LedgerRows.Add(new LedgerRow
                 {
