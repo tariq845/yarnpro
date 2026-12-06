@@ -137,6 +137,7 @@ namespace YIS.Pages.Reports
             public string? ContractUrl { get; set; }
             public string InvoiceNumber { get; set; } = "";
             public string SupplierPurchaseNo { get; set; } = "";
+            public string SoldCustomerName { get; set; } = "-";
             public double Qty { get; set; }
             public string Description { get; set; } = "";
             public double Rate { get; set; }
@@ -267,6 +268,33 @@ namespace YIS.Pages.Reports
                 .ToList();
 
             var purIds = purchaseInvoices.Select(p => p.EntryId).ToList();
+            var purNumbers = purchaseInvoices.Where(p => p.EntryNumber.HasValue).Select(p => p.EntryNumber!.Value).Distinct().ToList();
+            var purLookupKeys = purNumbers.Concat(purIds).Distinct().ToList();
+
+            // 2b. Linked Sales (SAL) -> Customer Name lookup against Purchase (PUR)
+            var customerDict = await _context.CustomerMasters
+                .Where(c => c.UcpId == ucpId)
+                .ToDictionaryAsync(c => c.CustomerId.ToString(), c => c.CustomerName ?? "");
+
+            var linkedSales = purLookupKeys.Any()
+                ? await _context.Entries
+                    .Where(e => e.EntryType == "SAL" && e.UcpId == ucpId && e.EntryRefNo.HasValue && purLookupKeys.Contains(e.EntryRefNo.Value))
+                    .OrderBy(e => e.EntryDate)
+                    .ThenBy(e => e.EntryId)
+                    .Select(e => new { PurRef = e.EntryRefNo!.Value, CustIdStr = e.EntryAttribute1 })
+                    .ToListAsync()
+                : new();
+
+            var salesCustomersByPurRef = linkedSales
+                .Where(s => !string.IsNullOrWhiteSpace(s.CustIdStr) && customerDict.ContainsKey(s.CustIdStr.Trim()))
+                .GroupBy(s => s.PurRef)
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.Select(x => customerDict[x.CustIdStr!.Trim()].Trim())
+                          .Where(n => !string.IsNullOrEmpty(n))
+                          .Distinct()
+                          .ToList()
+                );
 
             // 3. Child Line Items (PURL)
             var childLines = await _context.Entries
@@ -517,6 +545,19 @@ namespace YIS.Pages.Reports
                         continue;
                     }
 
+                    var matchedCustNames = new List<string>();
+                    if (inv.EntryNumber.HasValue && salesCustomersByPurRef.TryGetValue(inv.EntryNumber.Value, out var byNum))
+                    {
+                        matchedCustNames.AddRange(byNum);
+                    }
+                    if (salesCustomersByPurRef.TryGetValue(inv.EntryId, out var byId))
+                    {
+                        matchedCustNames.AddRange(byId);
+                    }
+                    string soldCustomerName = matchedCustNames.Any()
+                        ? string.Join(", ", matchedCustNames.Distinct())
+                        : "-";
+
                     var row = new AgingItemRow
                     {
                         EntryId = inv.EntryId,
@@ -528,6 +569,7 @@ namespace YIS.Pages.Reports
                         ContractNumber = contractNumberStr,
                         InvoiceNumber = inv.EntryNumber.HasValue ? inv.EntryNumber.Value.ToString() : inv.EntryId.ToString(),
                         SupplierPurchaseNo = !string.IsNullOrWhiteSpace(inv.EntryRefCode) ? inv.EntryRefCode.Trim() : "-",
+                        SoldCustomerName = soldCustomerName,
                         Qty = totalQty,
                         Description = desc,
                         Rate = rate,
@@ -560,6 +602,7 @@ namespace YIS.Pages.Reports
                     r.ContractNumber.Contains(term) ||
                     r.TransactionNumber.Contains(term) ||
                     (!string.IsNullOrEmpty(r.SupplierPurchaseNo) && r.SupplierPurchaseNo.ToLower().Contains(term)) ||
+                    (!string.IsNullOrEmpty(r.SoldCustomerName) && r.SoldCustomerName != "-" && r.SoldCustomerName.ToLower().Contains(term)) ||
                     (!string.IsNullOrEmpty(r.GstNo) && r.GstNo.ToLower().Contains(term)) ||
                     (!string.IsNullOrEmpty(r.NtnNo) && r.NtnNo.ToLower().Contains(term)) ||
                     (r.BuyerName != null && r.BuyerName.ToLower().Contains(term)) ||
@@ -676,17 +719,17 @@ namespace YIS.Pages.Reports
             ws.Cell("A1").Value = CompanyName;
             ws.Cell("A1").Style.Font.Bold = true;
             ws.Cell("A1").Style.Font.FontSize = 14;
-            ws.Range("A1:Q1").Merge().Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+            ws.Range("A1:R1").Merge().Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
 
             ws.Cell("A2").Value = $"AGING REPORT (PAYABLES ONLY) UPTO {targetDate:dd-MM-yyyy}";
             ws.Cell("A2").Style.Font.Bold = true;
-            ws.Range("A2:Q2").Merge().Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
+            ws.Range("A2:R2").Merge().Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center;
 
             ws.Cell("A3").Value = (BillStatus == "Cleared") ? "Cleared / Paid Bills Only" : (BillStatus == "All" || !UnClearedOnly ? "All Bills" : "UnCleared Bills Only");
-            ws.Cell("Q3").Value = $"Date: {GeneratedOn:dd-MM-yyyy hh:mm tt}";
+            ws.Cell("R3").Value = $"Date: {GeneratedOn:dd-MM-yyyy hh:mm tt}";
 
             string[] headers = {
-                "TRANSACTION NUMBER", "DATE", "CONTRACT NUMBER", "INVOICE NUMBER", "SUPPLIER INV NO",
+                "TRANSACTION NUMBER", "DATE", "CONTRACT NUMBER", "INVOICE NUMBER", "SUPPLIER INV NO", "CUSTOMER NAME",
                 "QTY", "DESCRIPTION", "RATE", "AMOUNT (EXCL. GST)", "GST", "NET AMOUNT",
                 "RECEIVED / PAID", "BALANCE", "CONT. DAYS", "TOTAL DAYS",
                 "PDC AMOUNT", "PDC DT"
@@ -708,7 +751,7 @@ namespace YIS.Pages.Reports
             {
                 ws.Cell(rowIdx, 1).Value = broker.BrokerName;
                 ws.Cell(rowIdx, 1).Style.Font.Bold = true;
-                ws.Range(rowIdx, 1, rowIdx, 17).Merge().Style.Fill.BackgroundColor = XLColor.FromHtml("#e8f4f8");
+                ws.Range(rowIdx, 1, rowIdx, 18).Merge().Style.Fill.BackgroundColor = XLColor.FromHtml("#e8f4f8");
                 rowIdx++;
 
                 foreach (var buyer in broker.Buyers)
@@ -719,7 +762,7 @@ namespace YIS.Pages.Reports
                     ws.Cell(rowIdx, 1).Value = buyerTitle;
                     ws.Cell(rowIdx, 1).Style.Font.Bold = true;
                     ws.Cell(rowIdx, 1).Style.Font.FontColor = XLColor.Red;
-                    ws.Range(rowIdx, 1, rowIdx, 17).Merge();
+                    ws.Range(rowIdx, 1, rowIdx, 18).Merge();
                     rowIdx++;
 
                     foreach (var item in buyer.Items)
@@ -729,20 +772,21 @@ namespace YIS.Pages.Reports
                         ws.Cell(rowIdx, 3).SetValue(item.ContractNumber);
                         ws.Cell(rowIdx, 4).SetValue(item.InvoiceNumber);
                         ws.Cell(rowIdx, 5).SetValue(item.SupplierPurchaseNo);
-                        ws.Cell(rowIdx, 6).SetValue(item.Qty).Style.NumberFormat.Format = "#,##0.00";
-                        ws.Cell(rowIdx, 7).SetValue(item.Description);
-                        ws.Cell(rowIdx, 8).SetValue(item.Rate).Style.NumberFormat.Format = "#,##0.00";
-                        ws.Cell(rowIdx, 9).SetValue(item.AmountWithoutGst).Style.NumberFormat.Format = "#,##0.00";
-                        ws.Cell(rowIdx, 10).SetValue(item.GstAmount).Style.NumberFormat.Format = "#,##0.00";
-                        ws.Cell(rowIdx, 11).SetValue(item.NetAmount).Style.NumberFormat.Format = "#,##0.00";
-                        ws.Cell(rowIdx, 12).SetValue(item.ReceivedPaid > 0 ? $"({item.ReceivedPaid:N2})" : "0.00");
-                        ws.Cell(rowIdx, 13).SetValue(item.Balance).Style.NumberFormat.Format = "#,##0.00";
-                        ws.Cell(rowIdx, 14).SetValue(item.ContDays);
-                        ws.Cell(rowIdx, 15).SetValue(item.TotalDays);
-                        ws.Cell(rowIdx, 16).SetValue(item.PdcAmount > 0 ? item.PdcAmount : 0).Style.NumberFormat.Format = "#,##0.00";
-                        ws.Cell(rowIdx, 17).SetValue(item.PdcDate?.ToString("dd-MM-yyyy") ?? "");
+                        ws.Cell(rowIdx, 6).SetValue(item.SoldCustomerName);
+                        ws.Cell(rowIdx, 7).SetValue(item.Qty).Style.NumberFormat.Format = "#,##0.00";
+                        ws.Cell(rowIdx, 8).SetValue(item.Description);
+                        ws.Cell(rowIdx, 9).SetValue(item.Rate).Style.NumberFormat.Format = "#,##0.00";
+                        ws.Cell(rowIdx, 10).SetValue(item.AmountWithoutGst).Style.NumberFormat.Format = "#,##0.00";
+                        ws.Cell(rowIdx, 11).SetValue(item.GstAmount).Style.NumberFormat.Format = "#,##0.00";
+                        ws.Cell(rowIdx, 12).SetValue(item.NetAmount).Style.NumberFormat.Format = "#,##0.00";
+                        ws.Cell(rowIdx, 13).SetValue(item.ReceivedPaid > 0 ? $"({item.ReceivedPaid:N2})" : "0.00");
+                        ws.Cell(rowIdx, 14).SetValue(item.Balance).Style.NumberFormat.Format = "#,##0.00";
+                        ws.Cell(rowIdx, 15).SetValue(item.ContDays);
+                        ws.Cell(rowIdx, 16).SetValue(item.TotalDays);
+                        ws.Cell(rowIdx, 17).SetValue(item.PdcAmount > 0 ? item.PdcAmount : 0).Style.NumberFormat.Format = "#,##0.00";
+                        ws.Cell(rowIdx, 18).SetValue(item.PdcDate?.ToString("dd-MM-yyyy") ?? "");
 
-                        for (int col = 1; col <= 17; col++)
+                        for (int col = 1; col <= 18; col++)
                         {
                             ws.Cell(rowIdx, col).Style.Border.OutsideBorder = XLBorderStyleValues.Hair;
                         }
@@ -751,58 +795,58 @@ namespace YIS.Pages.Reports
 
                     ws.Cell(rowIdx, 1).Value = "SUPPLIER WISE SUB - TOTAL :";
                     ws.Cell(rowIdx, 1).Style.Font.Bold = true;
-                    ws.Range(rowIdx, 1, rowIdx, 8).Merge().Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
+                    ws.Range(rowIdx, 1, rowIdx, 9).Merge().Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
                     
-                    ws.Cell(rowIdx, 9).SetValue(buyer.SubTotalAmountWithoutGst).Style.Font.Bold = true;
-                    ws.Cell(rowIdx, 9).Style.NumberFormat.Format = "#,##0.00";
-                    ws.Cell(rowIdx, 10).SetValue(buyer.SubTotalGst).Style.Font.Bold = true;
+                    ws.Cell(rowIdx, 10).SetValue(buyer.SubTotalAmountWithoutGst).Style.Font.Bold = true;
                     ws.Cell(rowIdx, 10).Style.NumberFormat.Format = "#,##0.00";
-                    ws.Cell(rowIdx, 11).SetValue(buyer.SubTotalNetAmount).Style.Font.Bold = true;
+                    ws.Cell(rowIdx, 11).SetValue(buyer.SubTotalGst).Style.Font.Bold = true;
                     ws.Cell(rowIdx, 11).Style.NumberFormat.Format = "#,##0.00";
-                    ws.Cell(rowIdx, 12).SetValue(buyer.SubTotalReceived > 0 ? $"({buyer.SubTotalReceived:N2})" : "0.00").Style.Font.Bold = true;
-                    ws.Cell(rowIdx, 13).SetValue(buyer.SubTotalBalance).Style.Font.Bold = true;
-                    ws.Cell(rowIdx, 13).Style.NumberFormat.Format = "#,##0.00";
-                    ws.Cell(rowIdx, 16).SetValue(buyer.SubTotalPdc).Style.Font.Bold = true;
-                    ws.Cell(rowIdx, 16).Style.NumberFormat.Format = "#,##0.00";
+                    ws.Cell(rowIdx, 12).SetValue(buyer.SubTotalNetAmount).Style.Font.Bold = true;
+                    ws.Cell(rowIdx, 12).Style.NumberFormat.Format = "#,##0.00";
+                    ws.Cell(rowIdx, 13).SetValue(buyer.SubTotalReceived > 0 ? $"({buyer.SubTotalReceived:N2})" : "0.00").Style.Font.Bold = true;
+                    ws.Cell(rowIdx, 14).SetValue(buyer.SubTotalBalance).Style.Font.Bold = true;
+                    ws.Cell(rowIdx, 14).Style.NumberFormat.Format = "#,##0.00";
+                    ws.Cell(rowIdx, 17).SetValue(buyer.SubTotalPdc).Style.Font.Bold = true;
+                    ws.Cell(rowIdx, 17).Style.NumberFormat.Format = "#,##0.00";
 
-                    ws.Range(rowIdx, 1, rowIdx, 17).Style.Border.TopBorder = XLBorderStyleValues.Thin;
-                    ws.Range(rowIdx, 1, rowIdx, 17).Style.Border.BottomBorder = XLBorderStyleValues.Thin;
+                    ws.Range(rowIdx, 1, rowIdx, 18).Style.Border.TopBorder = XLBorderStyleValues.Thin;
+                    ws.Range(rowIdx, 1, rowIdx, 18).Style.Border.BottomBorder = XLBorderStyleValues.Thin;
                     rowIdx++;
                 }
 
                 ws.Cell(rowIdx, 1).Value = "SUB - TOTAL OF BUYER / BROKER :";
                 ws.Cell(rowIdx, 1).Style.Font.Bold = true;
-                ws.Range(rowIdx, 1, rowIdx, 8).Merge().Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
+                ws.Range(rowIdx, 1, rowIdx, 9).Merge().Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
 
-                ws.Cell(rowIdx, 9).SetValue(broker.SubTotalAmountWithoutGst).Style.Font.Bold = true;
-                ws.Cell(rowIdx, 9).Style.NumberFormat.Format = "#,##0.00";
-                ws.Cell(rowIdx, 10).SetValue(broker.SubTotalGst).Style.Font.Bold = true;
+                ws.Cell(rowIdx, 10).SetValue(broker.SubTotalAmountWithoutGst).Style.Font.Bold = true;
                 ws.Cell(rowIdx, 10).Style.NumberFormat.Format = "#,##0.00";
-                ws.Cell(rowIdx, 11).SetValue(broker.SubTotalNetAmount).Style.Font.Bold = true;
+                ws.Cell(rowIdx, 11).SetValue(broker.SubTotalGst).Style.Font.Bold = true;
                 ws.Cell(rowIdx, 11).Style.NumberFormat.Format = "#,##0.00";
-                ws.Cell(rowIdx, 12).SetValue(broker.SubTotalReceived > 0 ? $"({broker.SubTotalReceived:N2})" : "0.00").Style.Font.Bold = true;
-                ws.Cell(rowIdx, 13).SetValue(broker.SubTotalBalance).Style.Font.Bold = true;
-                ws.Cell(rowIdx, 13).Style.NumberFormat.Format = "#,##0.00";
+                ws.Cell(rowIdx, 12).SetValue(broker.SubTotalNetAmount).Style.Font.Bold = true;
+                ws.Cell(rowIdx, 12).Style.NumberFormat.Format = "#,##0.00";
+                ws.Cell(rowIdx, 13).SetValue(broker.SubTotalReceived > 0 ? $"({broker.SubTotalReceived:N2})" : "0.00").Style.Font.Bold = true;
+                ws.Cell(rowIdx, 14).SetValue(broker.SubTotalBalance).Style.Font.Bold = true;
+                ws.Cell(rowIdx, 14).Style.NumberFormat.Format = "#,##0.00";
 
-                ws.Range(rowIdx, 1, rowIdx, 17).Style.Border.TopBorder = XLBorderStyleValues.Thin;
-                ws.Range(rowIdx, 1, rowIdx, 17).Style.Border.BottomBorder = XLBorderStyleValues.Medium;
+                ws.Range(rowIdx, 1, rowIdx, 18).Style.Border.TopBorder = XLBorderStyleValues.Thin;
+                ws.Range(rowIdx, 1, rowIdx, 18).Style.Border.BottomBorder = XLBorderStyleValues.Medium;
                 rowIdx += 2;
             }
 
             ws.Cell(rowIdx, 1).Value = "GRAND - TOTAL :";
             ws.Cell(rowIdx, 1).Style.Font.Bold = true;
-            ws.Range(rowIdx, 1, rowIdx, 8).Merge().Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
-            ws.Cell(rowIdx, 9).SetValue(GrandTotalAmountWithoutGst).Style.Font.Bold = true;
-            ws.Cell(rowIdx, 9).Style.NumberFormat.Format = "#,##0.00";
-            ws.Cell(rowIdx, 10).SetValue(GrandTotalGst).Style.Font.Bold = true;
+            ws.Range(rowIdx, 1, rowIdx, 9).Merge().Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Right;
+            ws.Cell(rowIdx, 10).SetValue(GrandTotalAmountWithoutGst).Style.Font.Bold = true;
             ws.Cell(rowIdx, 10).Style.NumberFormat.Format = "#,##0.00";
-            ws.Cell(rowIdx, 11).SetValue(GrandTotalNetAmount).Style.Font.Bold = true;
+            ws.Cell(rowIdx, 11).SetValue(GrandTotalGst).Style.Font.Bold = true;
             ws.Cell(rowIdx, 11).Style.NumberFormat.Format = "#,##0.00";
-            ws.Cell(rowIdx, 12).SetValue(GrandTotalReceived > 0 ? $"({GrandTotalReceived:N2})" : "0.00").Style.Font.Bold = true;
-            ws.Cell(rowIdx, 13).SetValue(GrandTotalBalance).Style.Font.Bold = true;
-            ws.Cell(rowIdx, 13).Style.NumberFormat.Format = "#,##0.00";
-            ws.Range(rowIdx, 1, rowIdx, 17).Style.Border.TopBorder = XLBorderStyleValues.Thin;
-            ws.Range(rowIdx, 1, rowIdx, 17).Style.Border.BottomBorder = XLBorderStyleValues.Double;
+            ws.Cell(rowIdx, 12).SetValue(GrandTotalNetAmount).Style.Font.Bold = true;
+            ws.Cell(rowIdx, 12).Style.NumberFormat.Format = "#,##0.00";
+            ws.Cell(rowIdx, 13).SetValue(GrandTotalReceived > 0 ? $"({GrandTotalReceived:N2})" : "0.00").Style.Font.Bold = true;
+            ws.Cell(rowIdx, 14).SetValue(GrandTotalBalance).Style.Font.Bold = true;
+            ws.Cell(rowIdx, 14).Style.NumberFormat.Format = "#,##0.00";
+            ws.Range(rowIdx, 1, rowIdx, 18).Style.Border.TopBorder = XLBorderStyleValues.Thin;
+            ws.Range(rowIdx, 1, rowIdx, 18).Style.Border.BottomBorder = XLBorderStyleValues.Double;
 
             ws.Columns().AdjustToContents();
 
