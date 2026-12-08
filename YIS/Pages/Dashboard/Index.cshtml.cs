@@ -41,6 +41,12 @@ namespace YIS.Pages.Dashboard
         public double TotalCommissionBalance { get; set; }
         public double CurrentMonthCommission { get; set; }
 
+        // Sale Profit (from Chart of Accounts: "Yarn Profit Sale")
+        public double SaleProfitBalance { get; set; }
+        public double CurrentMonthSaleProfit { get; set; }
+        public long? SaleProfitAccountId { get; set; }
+        public string SaleProfitAccountName { get; set; } = "Yarn Profit Sale";
+
         // Chart Data
         public string ChartLabelsJson { get; set; } = "[]";
         public string SalesChartDataJson { get; set; } = "[]";
@@ -323,6 +329,78 @@ namespace YIS.Pages.Dashboard
                 .SumAsync(e => e.EntryType == "PUR" ? (e.EntryCommAmt ?? 0) : -(e.EntryCommAmt ?? 0));
 
             CurrentMonthCommission = Math.Max(0, currentMonthSalesComm + currentMonthPurComm);
+
+            // 3d. Sale Profit Account Balance ("Yarn Profit Sale" in Chart of Accounts)
+            var companyAccounts = await _context.AccountMasters
+                .Where(a => a.UcpId == activeUcpId && a.AccountName != null)
+                .Select(a => new { a.AccountId, Name = a.AccountName!.Trim() })
+                .ToListAsync();
+
+            static string NormalizeAccName(string s) =>
+                string.Join(" ", s.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries));
+
+            var matchedProfitAccounts = companyAccounts
+                .Where(a =>
+                {
+                    var norm = NormalizeAccName(a.Name);
+                    return norm == "yarn profit sale" || norm == "yarn profit sales" || norm == "yarn sale profit";
+                })
+                .ToList();
+
+            if (!matchedProfitAccounts.Any())
+            {
+                matchedProfitAccounts = companyAccounts
+                    .Where(a =>
+                    {
+                        var norm = NormalizeAccName(a.Name);
+                        return norm.Contains("yarn") && norm.Contains("profit") && norm.Contains("sale");
+                    })
+                    .ToList();
+            }
+
+            if (!matchedProfitAccounts.Any())
+            {
+                matchedProfitAccounts = companyAccounts
+                    .Where(a =>
+                    {
+                        var norm = NormalizeAccName(a.Name);
+                        return norm.Contains("profit") && norm.Contains("sale");
+                    })
+                    .ToList();
+            }
+
+            if (matchedProfitAccounts.Any())
+            {
+                var matchedProfitIds = matchedProfitAccounts.Select(a => a.AccountId).ToList();
+                SaleProfitAccountId = matchedProfitAccounts.First().AccountId;
+                SaleProfitAccountName = matchedProfitAccounts.First().Name;
+
+                var profitTrans = await (from t in _context.Transactions
+                                         join e in _context.Entries on t.EntryId equals e.EntryId into eg
+                                         from entry in eg.DefaultIfEmpty()
+                                         where t.UcpId == activeUcpId
+                                            && t.AccountId.HasValue
+                                            && matchedProfitIds.Contains(t.AccountId.Value)
+                                         select new
+                                         {
+                                             Debit = t.Debit ?? 0,
+                                             Credit = t.Credit ?? 0,
+                                             EntryDate = entry != null ? entry.EntryDate : (DateTime?)null
+                                         }).ToListAsync();
+
+                double totalCr = profitTrans.Sum(x => x.Credit);
+                double totalDr = profitTrans.Sum(x => x.Debit);
+                bool useDebitNormal = (totalCr == 0 && totalDr > 0);
+
+                SaleProfitBalance = useDebitNormal ? (totalDr - totalCr) : (totalCr - totalDr);
+
+                var monthProfitTrans = profitTrans
+                    .Where(x => x.EntryDate.HasValue && x.EntryDate.Value >= firstDayofMonth)
+                    .ToList();
+                double monthCr = monthProfitTrans.Sum(x => x.Credit);
+                double monthDr = monthProfitTrans.Sum(x => x.Debit);
+                CurrentMonthSaleProfit = useDebitNormal ? (monthDr - monthCr) : (monthCr - monthDr);
+            }
 
             // 4. Active Customers & Suppliers
             ActiveCustomersCount = await _context.CustomerMasters
