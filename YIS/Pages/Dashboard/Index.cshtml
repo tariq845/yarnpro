@@ -115,14 +115,23 @@
         margin-bottom: 18px;
     }
 
+    .dashboard-kpi-grid-top {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+        margin-bottom: 18px;
+    }
+
     @@media (max-width: 1200px) {
-        .dashboard-kpi-grid {
+        .dashboard-kpi-grid,
+        .dashboard-kpi-grid-top {
             grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
         }
     }
 
     @@media (max-width: 576px) {
-        .dashboard-kpi-grid {
+        .dashboard-kpi-grid,
+        .dashboard-kpi-grid-top {
             grid-template-columns: 1fr;
         }
     }
@@ -343,7 +352,7 @@
     </div>
     
     <!-- Enhanced Stats Grid (Operations & Sales) -->
-    <div class="dashboard-kpi-grid">
+    <div class="dashboard-kpi-grid-top">
         <div class="enhanced-stat-card primary animate-up delay-1" style="--gradient-start: #4f46e5; --gradient-end: #7c3aed;">
             <div class="stat-header">
                 <div>
@@ -381,6 +390,28 @@
                 <span class="trend-text">from last month</span>
             </div>
         </div>
+
+        <a href="@(Model.SaleProfitAccountId.HasValue ? $"/Ledger/accountledger?AccountId={Model.SaleProfitAccountId}" : "/Accounts/Index?SearchTerm=yarn+profit+sale")"
+           class="enhanced-stat-card animate-up delay-3 text-decoration-none"
+           style="--gradient-start: #0d9488; --gradient-end: #0f766e; display: block; color: inherit;">
+            <div class="stat-header">
+                <div>
+                    <div class="stat-value-enhanced" style="color: @(Model.SaleProfitBalance >= 0 ? "#0f766e" : "#dc2626") !important;">
+                        PKR @Model.SaleProfitBalance.ToString("N0")
+                    </div>
+                    <div class="stat-label-enhanced">Sale Profit</div>
+                </div>
+                <div class="stat-icon-enhanced">
+                    <i class="bi bi-cash-stack"></i>
+                </div>
+            </div>
+            <div class="stat-trend">
+                <span class="trend-badge @(Model.CurrentMonthSaleProfit >= 0 ? "up" : "down")">
+                    <i class="bi bi-calendar-check"></i> Month: PKR @Model.CurrentMonthSaleProfit.ToString("N0")
+                </span>
+                <span class="trend-text fw-semibold" style="color: #0d9488;">View Ledger &rarr;</span>
+            </div>
+        </a>
         
         <div class="enhanced-stat-card success animate-up delay-3" style="--gradient-start: #10b981; --gradient-end: #059669;">
             <div class="stat-header">

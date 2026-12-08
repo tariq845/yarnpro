@@ -272,9 +272,35 @@ namespace YIS.Pages.Reports
             var purLookupKeys = purNumbers.Concat(purIds).Distinct().ToList();
 
             // 2b. Linked Sales (SAL) -> Customer Name lookup against Purchase (PUR)
+            static string FormatCustomerDisplayName(string? rawName)
+            {
+                if (string.IsNullOrWhiteSpace(rawName)) return "";
+                string trimmed = rawName.Trim();
+                int openIdx = trimmed.LastIndexOf('(');
+                if (openIdx > 0 && trimmed.EndsWith(")"))
+                {
+                    string outer = trimmed.Substring(0, openIdx).Trim();
+                    string inner = trimmed.Substring(openIdx + 1, trimmed.Length - openIdx - 2).Trim();
+                    if (!string.IsNullOrEmpty(outer) && !string.IsNullOrEmpty(inner))
+                    {
+                        string cleanInner = inner.ToLowerInvariant()
+                            .Replace(".", "")
+                            .Replace("-", "")
+                            .Replace(" ", "");
+                        bool isCorporateSuffix = cleanInner is "pvt" or "private" or "ltd" or "limited"
+                            or "pvtltd" or "privatelimited" or "smcpvt" or "smcpvtltd";
+                        if (!isCorporateSuffix)
+                        {
+                            return $"{inner} ({outer})";
+                        }
+                    }
+                }
+                return trimmed;
+            }
+
             var customerDict = await _context.CustomerMasters
                 .Where(c => c.UcpId == ucpId)
-                .ToDictionaryAsync(c => c.CustomerId.ToString(), c => c.CustomerName ?? "");
+                .ToDictionaryAsync(c => c.CustomerId.ToString(), c => FormatCustomerDisplayName(c.CustomerName));
 
             var linkedSales = purLookupKeys.Any()
                 ? await _context.Entries
@@ -550,7 +576,7 @@ namespace YIS.Pages.Reports
                     {
                         matchedCustNames.AddRange(byNum);
                     }
-                    if (salesCustomersByPurRef.TryGetValue(inv.EntryId, out var byId))
+                    else if (!inv.EntryNumber.HasValue && salesCustomersByPurRef.TryGetValue(inv.EntryId, out var byId))
                     {
                         matchedCustNames.AddRange(byId);
                     }
