@@ -22,6 +22,13 @@ namespace YIS.Pages.Reports
         public double TotalStockItems { get; set; }
         public double TotalStockValue { get; set; }
 
+        [BindProperty(SupportsGet = true)]
+        public string StockFilter { get; set; } = "NonZero"; // "NonZero" (default), "Zero", "All"
+
+        public int NonZeroCount { get; set; }
+        public int ZeroCount { get; set; }
+        public int AllCount { get; set; }
+
         public class StockItemViewModel
         {
             public long ItemId { get; set; }
@@ -99,7 +106,7 @@ namespace YIS.Pages.Reports
             var items = itemList.ToDictionary(i => (long)i.ItemId, i => new { ItemName = (string?)i.ItemName, ItemHsCode = (string?)i.ItemHsCode });
 
             // 4. Map to ViewModel with Standard Costing Valuation
-            StockList = inventoryStats
+            var allStockItems = inventoryStats
                 .Where(x => x.ItemId.HasValue && items.ContainsKey(x.ItemId.Value))
                 .Select(x =>
                 {
@@ -126,6 +133,27 @@ namespace YIS.Pages.Reports
                 .OrderBy(x => x.ItemName)
                 .ToList();
 
+            AllCount = allStockItems.Count;
+            NonZeroCount = allStockItems.Count(x => Math.Abs(x.Quantity) > 0.0001);
+            ZeroCount = allStockItems.Count(x => Math.Abs(x.Quantity) <= 0.0001);
+
+            if (string.Equals(StockFilter, "Zero", StringComparison.OrdinalIgnoreCase))
+            {
+                StockFilter = "Zero";
+                StockList = allStockItems.Where(x => Math.Abs(x.Quantity) <= 0.0001).ToList();
+            }
+            else if (string.Equals(StockFilter, "All", StringComparison.OrdinalIgnoreCase))
+            {
+                StockFilter = "All";
+                StockList = allStockItems;
+            }
+            else
+            {
+                StockFilter = "NonZero";
+                StockList = allStockItems.Where(x => Math.Abs(x.Quantity) > 0.0001).ToList();
+            }
+
+            TotalStockItems = StockList.Sum(x => x.Quantity);
             TotalStockValue = StockList.Sum(x => x.StockValue);
         }
 
