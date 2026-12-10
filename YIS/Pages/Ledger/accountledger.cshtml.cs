@@ -103,6 +103,7 @@ namespace YIS.Pages.Ledger
                             EntryAttribute4 = entry != null ? entry.EntryAttribute4 : null,
                             EntryRefId = entry != null ? entry.EntryRefId : null,
                             EntryRefNo = entry != null ? entry.EntryRefNo : null,
+                            EntryRefCode = entry != null ? entry.EntryRefCode : null,
                             ItemId = entry != null ? entry.ItemId : null,
                             Qty = entry != null ? entry.Qty : null,
                             Lbs = entry != null ? entry.Lbs : null,
@@ -171,6 +172,30 @@ namespace YIS.Pages.Ledger
                 .Where(e => e.EntryNumber.HasValue)
                 .GroupBy(e => e.EntryNumber!.Value)
                 .ToDictionary(g => g.Key, g => g.First());
+
+            // Look up linked Purchase (PUR) entries to resolve Supplier INV No (EntryRefCode) for SAL / DN commission rows
+            var purRefIds = transactions
+                .Where(t => (t.TransType == "SAL" || t.TransType == "DN") && t.EntryRefNo.HasValue && t.EntryRefNo.Value > 0)
+                .Select(t => t.EntryRefNo!.Value)
+                .Distinct()
+                .ToList();
+
+            var linkedPurEntries = purRefIds.Any()
+                ? await _context.Entries
+                    .Where(e => e.EntryType == "PUR" && e.UcpId == ucpId && !string.IsNullOrWhiteSpace(e.EntryRefCode) &&
+                                (purRefIds.Contains(e.EntryNumber ?? 0) || purRefIds.Contains(e.EntryId)))
+                    .Select(e => new { e.EntryId, e.EntryNumber, e.EntryRefCode })
+                    .ToListAsync()
+                : new();
+
+            var purRefCodeByNumber = linkedPurEntries
+                .Where(e => e.EntryNumber.HasValue)
+                .GroupBy(e => e.EntryNumber!.Value)
+                .ToDictionary(g => g.Key, g => g.First().EntryRefCode!.Trim());
+
+            var purRefCodeById = linkedPurEntries
+                .GroupBy(e => e.EntryId)
+                .ToDictionary(g => g.Key, g => g.First().EntryRefCode!.Trim());
 
             // Customers and Suppliers for party names
             var customers = await _context.CustomerMasters
@@ -385,6 +410,29 @@ namespace YIS.Pages.Ledger
                     displayRemarks = displayRemarks.Replace("Commission Receivable", "Commission Payable", StringComparison.OrdinalIgnoreCase);
                 }
 
+                // Resolve Supplier INV No (PUR EntryRefCode) for Commission rows
+                string? supplierInvNo = null;
+                if (isCommission)
+                {
+                    if (typeCode == "PUR" || typeCode == "DN")
+                    {
+                        if (!string.IsNullOrWhiteSpace(t.EntryRefCode))
+                        {
+                            supplierInvNo = t.EntryRefCode.Trim();
+                        }
+                        else if (typeCode == "DN" && t.EntryRefNo.HasValue && t.EntryRefNo.Value > 0)
+                        {
+                            if (purRefCodeByNumber.TryGetValue(t.EntryRefNo.Value, out var dnPurCode)) supplierInvNo = dnPurCode;
+                            else if (purRefCodeById.TryGetValue(t.EntryRefNo.Value, out var dnPurCodeById)) supplierInvNo = dnPurCodeById;
+                        }
+                    }
+                    else if (typeCode == "SAL" && t.EntryRefNo.HasValue && t.EntryRefNo.Value > 0)
+                    {
+                        if (purRefCodeByNumber.TryGetValue(t.EntryRefNo.Value, out var salPurCode)) supplierInvNo = salPurCode;
+                        else if (purRefCodeById.TryGetValue(t.EntryRefNo.Value, out var salPurCodeById)) supplierInvNo = salPurCodeById;
+                    }
+                }
+
                 string partyRoleLabel = (typeCode == "PUR" || typeCode == "DN") ? "Supplier" :
                                          ((typeCode == "SAL" || typeCode == "CN") ? "Customer" : "Party");
 
@@ -445,6 +493,10 @@ namespace YIS.Pages.Ledger
                 {
                     narration = string.IsNullOrEmpty(narration) ? $"Soda: {sodaNo}" : $"{narration} | Soda: {sodaNo}";
                 }
+                if (!string.IsNullOrEmpty(supplierInvNo))
+                {
+                    narration = string.IsNullOrEmpty(narration) ? $"Supplier INV No: {supplierInvNo}" : $"{narration} | Supplier INV No: {supplierInvNo}";
+                }
                 if (!string.IsNullOrEmpty(displayPartyName))
                 {
                     narration = string.IsNullOrEmpty(narration) ? displayPartyName : $"{narration} | {displayPartyName}";
@@ -487,6 +539,7 @@ namespace YIS.Pages.Ledger
                     InvoiceViewUrl = invoiceViewUrl,
                     SodaNo = sodaNo,
                     SodaUrl = sodaUrl,
+                    SupplierInvNo = supplierInvNo,
                     Items = rowItems,
                     Debit = debit,
                     Credit = credit,
@@ -587,6 +640,7 @@ namespace YIS.Pages.Ledger
             public string? InvoiceViewUrl { get; set; }
             public string? SodaNo { get; set; }
             public string? SodaUrl { get; set; }
+            public string? SupplierInvNo { get; set; }
             public List<LedgerItemDetail> Items { get; set; } = new();
             public double Debit { get; set; }
             public double Credit { get; set; }
