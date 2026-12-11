@@ -23,10 +23,11 @@ namespace YIS.Pages.Reports
         public double TotalStockValue { get; set; }
 
         [BindProperty(SupportsGet = true)]
-        public string StockFilter { get; set; } = "NonZero"; // "NonZero" (default), "Zero", "All"
+        public string StockFilter { get; set; } = "Positive"; // "Positive" (default), "Zero", "Negative", "All"
 
-        public int NonZeroCount { get; set; }
+        public int PositiveCount { get; set; }
         public int ZeroCount { get; set; }
+        public int NegativeCount { get; set; }
         public int AllCount { get; set; }
 
         public class StockItemViewModel
@@ -133,14 +134,26 @@ namespace YIS.Pages.Reports
                 .OrderBy(x => x.ItemName)
                 .ToList();
 
+            static double GetDisplayedQty(double qty)
+            {
+                double rounded = Math.Round(qty, 0, MidpointRounding.AwayFromZero);
+                return rounded == 0 ? 0 : rounded;
+            }
+
             AllCount = allStockItems.Count;
-            NonZeroCount = allStockItems.Count(x => Math.Abs(x.Quantity) > 0.0001);
-            ZeroCount = allStockItems.Count(x => Math.Abs(x.Quantity) <= 0.0001);
+            PositiveCount = allStockItems.Count(x => GetDisplayedQty(x.Quantity) > 0);
+            ZeroCount = allStockItems.Count(x => GetDisplayedQty(x.Quantity) == 0);
+            NegativeCount = allStockItems.Count(x => GetDisplayedQty(x.Quantity) < 0);
 
             if (string.Equals(StockFilter, "Zero", StringComparison.OrdinalIgnoreCase))
             {
                 StockFilter = "Zero";
-                StockList = allStockItems.Where(x => Math.Abs(x.Quantity) <= 0.0001).ToList();
+                StockList = allStockItems.Where(x => GetDisplayedQty(x.Quantity) == 0).ToList();
+            }
+            else if (string.Equals(StockFilter, "Negative", StringComparison.OrdinalIgnoreCase))
+            {
+                StockFilter = "Negative";
+                StockList = allStockItems.Where(x => GetDisplayedQty(x.Quantity) < 0).ToList();
             }
             else if (string.Equals(StockFilter, "All", StringComparison.OrdinalIgnoreCase))
             {
@@ -149,8 +162,8 @@ namespace YIS.Pages.Reports
             }
             else
             {
-                StockFilter = "NonZero";
-                StockList = allStockItems.Where(x => Math.Abs(x.Quantity) > 0.0001).ToList();
+                StockFilter = "Positive";
+                StockList = allStockItems.Where(x => GetDisplayedQty(x.Quantity) > 0).ToList();
             }
 
             TotalStockItems = StockList.Sum(x => x.Quantity);
