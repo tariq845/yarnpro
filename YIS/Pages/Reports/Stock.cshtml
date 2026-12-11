@@ -20,8 +20,8 @@
 
     .stock-pill-btn {
         border-radius: 50rem !important;
-        padding: 5px 14px;
-        font-size: 0.8rem;
+        padding: 5px 12px;
+        font-size: 0.78rem;
         font-weight: 600;
         border: none;
         color: #64748b;
@@ -29,7 +29,7 @@
         text-decoration: none;
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        gap: 5px;
         transition: all 0.2s ease;
         white-space: nowrap;
     }
@@ -48,24 +48,35 @@
         font-weight: 700;
     }
 
-    .stock-pill-btn.active-nonzero {
+    .stock-pill-btn.active-positive {
         background: #0d6efd;
         color: #ffffff;
         box-shadow: 0 2px 6px rgba(13, 110, 253, 0.3);
     }
 
-    .stock-pill-btn.active-nonzero .pill-count {
+    .stock-pill-btn.active-positive .pill-count {
         background: rgba(255, 255, 255, 0.22);
         color: #ffffff;
     }
 
     .stock-pill-btn.active-zero {
+        background: #d97706;
+        color: #ffffff;
+        box-shadow: 0 2px 6px rgba(217, 119, 6, 0.3);
+    }
+
+    .stock-pill-btn.active-zero .pill-count {
+        background: rgba(255, 255, 255, 0.22);
+        color: #ffffff;
+    }
+
+    .stock-pill-btn.active-negative {
         background: #dc3545;
         color: #ffffff;
         box-shadow: 0 2px 6px rgba(220, 53, 69, 0.3);
     }
 
-    .stock-pill-btn.active-zero .pill-count {
+    .stock-pill-btn.active-negative .pill-count {
         background: rgba(255, 255, 255, 0.22);
         color: #ffffff;
     }
@@ -87,7 +98,7 @@
     <div class="card shadow-sm mb-4">
         <div class="card-body py-3">
             <div class="row align-items-center g-3">
-                <div class="col-lg-4 col-md-5">
+                <div class="col-xl-3 col-lg-4">
                     <div class="position-relative">
                         <i class="bi bi-search yis-cat-search-icon"></i>
                         <input type="text" 
@@ -97,16 +108,20 @@
                                onkeyup="filterStockTable()">
                     </div>
                 </div>
-                <div class="col-lg-8 col-md-7">
+                <div class="col-xl-9 col-lg-8">
                     <div class="d-flex flex-wrap align-items-center justify-content-lg-end gap-2">
                         <div class="stock-pill-tray" role="group" aria-label="Stock Filter">
-                            <a asp-page="/Reports/Stock" asp-route-StockFilter="NonZero"
-                               class="stock-pill-btn @(Model.StockFilter == "NonZero" ? "active-nonzero" : "")">
-                                In Stock <span class="pill-count">@Model.NonZeroCount</span>
+                            <a asp-page="/Reports/Stock" asp-route-StockFilter="Positive"
+                               class="stock-pill-btn @(Model.StockFilter == "Positive" ? "active-positive" : "")">
+                                In Stock <span class="pill-count">@Model.PositiveCount</span>
                             </a>
                             <a asp-page="/Reports/Stock" asp-route-StockFilter="Zero"
                                class="stock-pill-btn @(Model.StockFilter == "Zero" ? "active-zero" : "")">
-                                Zero Stock (0) <span class="pill-count">@Model.ZeroCount</span>
+                                Zero (0) <span class="pill-count">@Model.ZeroCount</span>
+                            </a>
+                            <a asp-page="/Reports/Stock" asp-route-StockFilter="Negative"
+                               class="stock-pill-btn @(Model.StockFilter == "Negative" ? "active-negative" : "")">
+                                Negative (-) <span class="pill-count">@Model.NegativeCount</span>
                             </a>
                             <a asp-page="/Reports/Stock" asp-route-StockFilter="All"
                                class="stock-pill-btn @(Model.StockFilter == "All" ? "active-all" : "")">
@@ -202,22 +217,26 @@
                                         <span class="text-dark fw-bold">@item.NetSale.ToString("N0")</span>
                                     </td>
                                     <td class="px-4 py-3 text-end">
-                                        @if (item.Quantity <= 0)
+                                        @{
+                                            double roundedQty = Math.Round(item.Quantity, 0, MidpointRounding.AwayFromZero);
+                                            if (roundedQty == 0) roundedQty = 0; // Normalize -0 to 0
+                                        }
+                                        @if (roundedQty <= 0)
                                         {
                                             <span class="badge bg-danger">
-                                                @item.Quantity.ToString("N0")
+                                                @roundedQty.ToString("N0")
                                             </span>
                                         }
-                                        else if (item.Quantity < 10)
+                                        else if (roundedQty < 10)
                                         {
                                             <span class="badge bg-warning text-dark">
-                                                @item.Quantity.ToString("N0")
+                                                @roundedQty.ToString("N0")
                                             </span>
                                         }
                                         else
                                         {
                                              <span class="badge bg-success">
-                                                @item.Quantity.ToString("N0")
+                                                @roundedQty.ToString("N0")
                                             </span>
                                         }
                                     </td>
