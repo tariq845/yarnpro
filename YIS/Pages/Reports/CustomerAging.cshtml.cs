@@ -137,6 +137,8 @@ namespace YIS.Pages.Reports
             public string? ContractUrl { get; set; }
             public string InvoiceNumber { get; set; } = "";
             public string? InvoiceViewUrl { get; set; }
+            public long? LinkedPurEntryId { get; set; }
+            public long? LinkedPurNumber { get; set; }
             public string CustomerPurchaseNo { get => RefCode; set => RefCode = value; }
             public string RefCode { get; set; } = "";
             public double Qty { get; set; }
@@ -312,31 +314,23 @@ namespace YIS.Pages.Reports
                 .GroupBy(e => e.EntryNumber!.Value)
                 .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.EntryId).First().EntryId);
 
-            var ssdRefCodeMap = ssdEntries
-                .Where(e => !string.IsNullOrWhiteSpace(e.EntryRefCode))
-                .GroupBy(e => e.EntryId)
-                .ToDictionary(g => g.Key, g => g.First().EntryRefCode!.Trim());
-
-            var ssdRefCodeByNumber = ssdEntries
-                .Where(e => e.EntryNumber.HasValue && !string.IsNullOrWhiteSpace(e.EntryRefCode))
-                .GroupBy(e => e.EntryNumber!.Value)
-                .ToDictionary(g => g.Key, g => g.First().EntryRefCode!.Trim());
-
             // 4b. Linked PUR Mapping (Purchase Entries)
             var purRefIds = salesInvoices.Where(s => s.EntryRefNo.HasValue).Select(s => s.EntryRefNo!.Value).Distinct().ToList();
-            var purEntries = await _context.Entries
-                .Where(e => e.EntryType == "PUR" && (purRefIds.Contains(e.EntryId) || purRefIds.Contains(e.EntryNumber ?? 0)))
-                .ToListAsync();
+            var purEntries = purRefIds.Any()
+                ? await _context.Entries
+                    .Where(e => e.EntryType == "PUR" && (e.UcpId == ucpId || e.UcpId == null) &&
+                                (purRefIds.Contains(e.EntryId) || purRefIds.Contains(e.EntryNumber ?? 0)))
+                    .ToListAsync()
+                : new List<Entry>();
 
-            var purRefCodeMap = purEntries
-                .Where(e => !string.IsNullOrWhiteSpace(e.EntryRefCode))
+            var purById = purEntries
                 .GroupBy(e => e.EntryId)
-                .ToDictionary(g => g.Key, g => g.First().EntryRefCode!.Trim());
+                .ToDictionary(g => g.Key, g => g.First());
 
-            var purRefCodeByNumber = purEntries
-                .Where(e => e.EntryNumber.HasValue && !string.IsNullOrWhiteSpace(e.EntryRefCode))
+            var purByNumber = purEntries
+                .Where(e => e.EntryNumber.HasValue)
                 .GroupBy(e => e.EntryNumber!.Value)
-                .ToDictionary(g => g.Key, g => g.First().EntryRefCode!.Trim());
+                .ToDictionary(g => g.Key, g => g.First());
 
             // 5. Total Receipts per Customer up to targetDate (RV, CN - Only GL-posted)
             var custIdStrings = salesInvoices.Select(s => s.EntryAttribute1).Where(a => !string.IsNullOrEmpty(a)).Distinct().ToList();
@@ -594,31 +588,20 @@ namespace YIS.Pages.Reports
                         continue;
                     }
 
-                    string custPurNo = !string.IsNullOrWhiteSpace(inv.EntryRefCode) ? inv.EntryRefCode.Trim() : "";
-                    if (string.IsNullOrEmpty(custPurNo) && contractId.HasValue && ssdRefCodeMap.ContainsKey(contractId.Value))
-                    {
-                        custPurNo = ssdRefCodeMap[contractId.Value];
-                    }
-                    else if (string.IsNullOrEmpty(custPurNo) && contractNo > 0 && ssdRefCodeByNumber.ContainsKey(contractNo))
-                    {
-                        custPurNo = ssdRefCodeByNumber[contractNo];
-                    }
-
-                    // Fallback to linked Purchase (PUR) Entry Ref Code (Supplier Pur / Bill No of that lot)
-                    if (string.IsNullOrEmpty(custPurNo) && inv.EntryRefNo.HasValue)
+                    // Only show linked Purchase (PUR) EntryRefCode (Supplier INV No) & resolve PUR link
+                    Entry? linkedPur = null;
+                    if (inv.EntryRefNo.HasValue && inv.EntryRefNo.Value > 0)
                     {
                         long purRef = inv.EntryRefNo.Value;
-                        if (purRefCodeByNumber.ContainsKey(purRef))
+                        if (!purByNumber.TryGetValue(purRef, out linkedPur))
                         {
-                            custPurNo = purRefCodeByNumber[purRef];
-                        }
-                        else if (purRefCodeMap.ContainsKey(purRef))
-                        {
-                            custPurNo = purRefCodeMap[purRef];
+                            purById.TryGetValue(purRef, out linkedPur);
                         }
                     }
 
-                    if (string.IsNullOrEmpty(custPurNo)) custPurNo = "-";
+                    string custPurNo = !string.IsNullOrWhiteSpace(linkedPur?.EntryRefCode)
+                        ? linkedPur.EntryRefCode.Trim()
+                        : "-";
 
                     var row = new AgingItemRow
                     {
@@ -631,6 +614,8 @@ namespace YIS.Pages.Reports
                         ContractNumber = contractNumberStr,
                         InvoiceNumber = inv.EntryNumber.HasValue ? inv.EntryNumber.Value.ToString() : inv.EntryId.ToString(),
                         InvoiceViewUrl = $"/Sales/InvoiceView/{inv.EntryId}",
+                        LinkedPurEntryId = linkedPur?.EntryId,
+                        LinkedPurNumber = linkedPur?.EntryNumber,
                         RefCode = custPurNo,
                         Qty = totalQty,
                         Description = desc,

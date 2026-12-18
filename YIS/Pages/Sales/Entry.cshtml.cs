@@ -902,6 +902,7 @@ namespace YIS.Pages.Sales
         public class SsdEntryInfo
         {
             public long EntryId { get; set; }
+            public long? EntryNumber { get; set; }
             public DateTime? EntryDate { get; set; }
             public long? CustomerId { get; set; }
             public long? PsdId { get; set; }
@@ -1030,112 +1031,50 @@ namespace YIS.Pages.Sales
             if (_context.CustomerMasters != null)
             {
                 var customers = await _context.CustomerMasters
+                    .AsNoTracking()
                     .Where(c => c.UcpId == activeUcpId)
-                    .OrderBy(c => c.CustomerName).ToListAsync();
+                    .OrderBy(c => c.CustomerName)
+                    .Select(c => new { c.CustomerId, c.CustomerName })
+                    .ToListAsync();
                 CustomerList = new SelectList(customers, "CustomerId", "CustomerName");
             }
 
+            var itemNameMap = new Dictionary<long, string>();
             if (_context.ItemMasters != null)
             {
                 var items = await _context.ItemMasters
+                    .AsNoTracking()
                     .Where(i => i.UcpId == activeUcpId)
-                    .OrderBy(i => i.ItemName).ToListAsync();
+                    .OrderBy(i => i.ItemName)
+                    .Select(i => new { i.ItemId, i.ItemName })
+                    .ToListAsync();
                 ItemList = new SelectList(items, "ItemId", "ItemName");
+                itemNameMap = items.ToDictionary(i => i.ItemId, i => i.ItemName ?? "");
             }
 
             if (_context.Entries != null && _context.ItemMasters != null)
             {
-                // 1. Fetch PUR & PURL data
+                // 1. Fetch PUR & PURL data (scoped to active company, AsNoTracking)
                 var purHeaders = await _context.Entries
+                    .AsNoTracking()
                     .Where(e => e.EntryType == "PUR" && e.UcpId == activeUcpId)
+                    .Select(e => new { e.EntryId, e.EntryNumber, e.EntryDate, e.Qty, e.EntryRefNo, e.EntryRefCode })
                     .ToListAsync();
 
-                var purLines = await _context.Entries
-                    .Where(l => l.EntryType == "PURL" && l.EntryRefId != null)
-                    .Join(_context.Entries.Where(h => h.EntryType == "PUR"),
-                          l => l.EntryRefId,
-                          h => h.EntryId,
-                          (l, h) => new { l.ItemId, l.Qty, l.Lbs, l.Rate, h.EntryId, h.EntryNumber })
-                    .Join(_context.ItemMasters, l => l.ItemId, i => i.ItemId, (l, i) => new { l.EntryId, l.EntryNumber, l.ItemId, l.Qty, l.Lbs, l.Rate, i.ItemName })
-                    .ToListAsync();
+                var purIds = purHeaders.Select(p => p.EntryId).ToList();
+                var purNumbersSet = purHeaders.Where(p => p.EntryNumber.HasValue).Select(p => p.EntryNumber!.Value).ToHashSet();
 
-                // Calculate SALL units already sold against these PUR numbers
-                var soldHeaders = await _context.Entries
-                    .Where(e => e.EntryType == "SAL" && e.EntryRefNo != null)
-                    .Join(_context.Entries.Where(h => h.EntryType == "PUR"),
-                          s => s.EntryRefNo,
-                          p => p.EntryNumber,
-                          (s, p) => new { s.EntryId, s.EntryRefNo })
-                    .ToListAsync();
+                var purLines = purIds.Any()
+                    ? await _context.Entries
+                        .AsNoTracking()
+                        .Where(l => l.EntryType == "PURL" && l.EntryRefId.HasValue && purIds.Contains(l.EntryRefId.Value))
+                        .Select(l => new { l.EntryRefId, l.ItemId, l.Qty, l.Lbs, l.Rate })
+                        .ToListAsync()
+                    : new();
 
-                var soldLines = await _context.Entries
-                    .Where(l => l.EntryType == "SALL" && l.EntryRefId != null)
-                    .Join(_context.Entries.Where(e => e.EntryType == "SAL"),
-                          l => l.EntryRefId,
-                          e => e.EntryId,
-                          (l, e) => l)
-                    .ToListAsync();
-
-                // Group sold quantities by PUR_NUMBER and ITEM_ID
-                var purSoldMap = new Dictionary<(long, long), double>();
-                foreach (var sl in soldLines)
-                {
-                    var parentSal = soldHeaders.FirstOrDefault(h => h.EntryId == sl.EntryRefId);
-                    if (parentSal != null && parentSal.EntryRefNo.HasValue)
-                    {
-                        // EXCLUDE CURRENT DOCUMENT from consumption
-                        if (Entry != null && Entry.EntryId == sl.EntryRefId) continue;
-
-                        var key = (parentSal.EntryRefNo.Value, sl.ItemId ?? 0);
-                        if (!purSoldMap.ContainsKey(key)) purSoldMap[key] = 0;
-                        purSoldMap[key] += sl.Qty ?? 0;
-                    }
-                }
-
-                PurEntriesForJs = purHeaders.Select(h =>
-                {
-                    var items = purLines.Where(l => l.EntryId == h.EntryId).Select(l =>
-                    {
-                        var sold = purSoldMap.ContainsKey((h.EntryNumber ?? 0, l.ItemId ?? 0)) ? purSoldMap[(h.EntryNumber ?? 0, l.ItemId ?? 0)] : 0;
-                        var rem = (l.Qty ?? 0) - sold;
-                        return new PurItemInfo
-                        {
-                            ItemId = l.ItemId ?? 0,
-                            ItemName = l.ItemName,
-                            Qty = l.Qty ?? 0,
-                            SoldQty = sold,
-                            RemainingQty = rem > 0 ? rem : 0,
-                            Lbs = l.Lbs ?? 0,
-                            Rate = l.Rate ?? 0
-                        };
-                    }).ToList();
-
-                    return new PurEntryInfo
-                    {
-                        EntryNumber = h.EntryNumber ?? 0,
-                        Date = h.EntryDate.HasValue ? h.EntryDate.Value.ToString("yyyy-MM-dd") : "",
-                        TotalQty = h.Qty ?? 0,
-                        TotalRemainingQty = items.Sum(i => i.RemainingQty),
-                        PsdId = h.EntryRefNo,
-                        RefCode = h.EntryRefCode,
-                        Items = items
-                    };
-                }).ToList();
-
-                var purEntriesDropdown = PurEntriesForJs
-                    .OrderByDescending(e => e.Date)
-                    .Select(e => new
-                    {
-                        e.EntryNumber,
-                        DisplayText = "PUR-" + e.EntryNumber + 
-                                     (!string.IsNullOrEmpty(e.RefCode) ? " , " + e.RefCode : "") 
-                                    /* " (Rate: " + (e.Items.Any() ? e.Items.First().Rate.ToString("F4") : "0.0000") + ")" */
-                                     //(e.Items.Any() ? " - " + string.Join(", ", e.Items.Select(i => i.ItemName).Distinct()) : "")
-                    })
-                    .ToList();
-                PurchaseEntryList = new SelectList(purEntriesDropdown, "EntryNumber", "DisplayText");
-
+                // 2. Fetch SSD headers & SSDL lines (scoped to active company, AsNoTracking)
                 var ssdHeaders = await _context.Entries
+                    .AsNoTracking()
                     .Where(e => e.EntryType == "SSD" && e.UcpId == activeUcpId)
                     .OrderByDescending(e => e.EntryDate)
                     .Select(e => new
@@ -1157,70 +1096,152 @@ namespace YIS.Pages.Sales
                     })
                     .ToListAsync();
 
-                // 3. Fetch SSDL Lines (Sale Soda Items)
-                var ssdItemsRaw = await _context.Entries
-                   .Where(e => e.EntryType == "SSDL" && e.EntryRefId != null)
-                   .Join(_context.Entries, child => child.EntryRefId, parent => parent.EntryId, (child, parent) => new { parent.EntryId, child })
-                   .Join(_context.ItemMasters, p => p.child.ItemId, i => i.ItemId, (p, i) => new
-                   {
-                        p.EntryId,
-                        p.child.ItemId,
-                        p.child.Qty,
-                        p.child.Lbs,
-                        p.child.Rate,
-                        GstPercent = p.child.EntryAttribute1 ?? p.child.EntryAttribute2,
-                        i.ItemName
-                   })
-                   .ToListAsync();
+                var ssdIds = ssdHeaders.Select(s => s.EntryId).ToList();
 
-                var groupedSsdItems = ssdItemsRaw
-                   .GroupBy(x => x.EntryId)
-                   .ToDictionary(g => g.Key, g => g.ToList());
-
-                // 4. Fetch SALL (Sale Invoice Lines) - These reduce the SSD Balance
-                var salHeaders = await _context.Entries
-                    .Where(e => e.EntryType == "SAL" && e.EntryRefId != null) // RefId is SSD ID
-                    .Select(e => new { e.EntryId, e.EntryRefId })
-                    .ToListAsync();
-
-                var salMap = salHeaders.ToDictionary(k => k.EntryId, v => v.EntryRefId); // SAL ID -> SSD ID
-
-                var salLines = await _context.Entries
-                    .Where(e => e.EntryType == "SALL" && e.EntryRefId != null)
-                    .ToListAsync();
-
-                // Calculate Sold Qty per (SSD_ID, Item_ID)
-                var soldMap = new Dictionary<(long, long), double>();
-
-                foreach (var line in salLines)
-                {
-                    if (line.EntryRefId.HasValue && salMap.ContainsKey(line.EntryRefId.Value))
-                    {
-                        var ssdId = salMap[line.EntryRefId.Value]; // The Parent SSD
-                        var itemId = line.ItemId ?? 0;
-
-                        // Exclude current entry being edited from "Sold" count
-                        if (Entry != null && Entry.EntryId == line.EntryRefId.Value) continue;
-
-                        if (ssdId.HasValue)
+                var ssdLines = ssdIds.Any()
+                    ? await _context.Entries
+                        .AsNoTracking()
+                        .Where(e => e.EntryType == "SSDL" && e.EntryRefId.HasValue && ssdIds.Contains(e.EntryRefId.Value))
+                        .Select(e => new
                         {
-                            var key = (ssdId.Value, itemId);
-                            if (!soldMap.ContainsKey(key)) soldMap[key] = 0;
-                            soldMap[key] += line.Qty ?? 0;
-                        }
+                            e.EntryRefId,
+                            e.ItemId,
+                            e.Qty,
+                            e.Lbs,
+                            e.Rate,
+                            GstPercent = e.EntryAttribute1 ?? e.EntryAttribute2
+                        })
+                        .ToListAsync()
+                    : new();
+
+                // Ensure any cross-referenced ItemIds also resolve names cleanly
+                var missingItemIds = purLines.Where(l => l.ItemId.HasValue).Select(l => l.ItemId!.Value)
+                    .Concat(ssdLines.Where(l => l.ItemId.HasValue).Select(l => l.ItemId!.Value))
+                    .Where(id => !itemNameMap.ContainsKey(id))
+                    .Distinct()
+                    .ToList();
+
+                if (missingItemIds.Any())
+                {
+                    var extraItems = await _context.ItemMasters
+                        .AsNoTracking()
+                        .Where(i => missingItemIds.Contains(i.ItemId))
+                        .Select(i => new { i.ItemId, i.ItemName })
+                        .ToListAsync();
+                    foreach (var ei in extraItems)
+                    {
+                        itemNameMap[ei.ItemId] = ei.ItemName ?? "";
                     }
                 }
+
+                // 3. Fetch all SAL headers & SALL lines ONCE for both PUR and SSD remaining balances
+                var allSalHeaders = await _context.Entries
+                    .AsNoTracking()
+                    .Where(e => e.EntryType == "SAL" && e.UcpId == activeUcpId && (e.EntryRefNo != null || e.EntryRefId != null))
+                    .Select(e => new { e.EntryId, e.EntryRefNo, e.EntryRefId })
+                    .ToListAsync();
+
+                var salLookup = allSalHeaders.ToDictionary(s => s.EntryId, s => s);
+                var relevantSalIds = allSalHeaders
+                    .Where(s => Entry == null || s.EntryId != Entry.EntryId)
+                    .Select(s => s.EntryId)
+                    .ToList();
+
+                var allSalLines = relevantSalIds.Any()
+                    ? await _context.Entries
+                        .AsNoTracking()
+                        .Where(l => l.EntryType == "SALL" && l.EntryRefId.HasValue && relevantSalIds.Contains(l.EntryRefId.Value))
+                        .Select(l => new { l.EntryRefId, l.ItemId, l.Qty })
+                        .ToListAsync()
+                    : new();
+
+                var purSoldMap = new Dictionary<(long, long), double>();
+                var soldMap = new Dictionary<(long, long), double>();
+
+                foreach (var sl in allSalLines)
+                {
+                    if (!sl.EntryRefId.HasValue || !salLookup.TryGetValue(sl.EntryRefId.Value, out var parentSal)) continue;
+                    long itemId = sl.ItemId ?? 0;
+                    double qty = sl.Qty ?? 0;
+
+                    if (parentSal.EntryRefNo.HasValue && purNumbersSet.Contains(parentSal.EntryRefNo.Value))
+                    {
+                        var purKey = (parentSal.EntryRefNo.Value, itemId);
+                        purSoldMap[purKey] = purSoldMap.TryGetValue(purKey, out double ps) ? ps + qty : qty;
+                    }
+
+                    if (parentSal.EntryRefId.HasValue)
+                    {
+                        var ssdKey = (parentSal.EntryRefId.Value, itemId);
+                        soldMap[ssdKey] = soldMap.TryGetValue(ssdKey, out double ss) ? ss + qty : qty;
+                    }
+                }
+
+                var purLinesByEntry = purLines
+                    .GroupBy(l => l.EntryRefId!.Value)
+                    .ToDictionary(g => g.Key, g => g.ToList());
+
+                PurEntriesForJs = purHeaders.Select(h =>
+                {
+                    var items = purLinesByEntry.TryGetValue(h.EntryId, out var linesForPur)
+                        ? linesForPur.Select(l =>
+                        {
+                            long itemId = l.ItemId ?? 0;
+                            string itemName = itemNameMap.TryGetValue(itemId, out var nm) ? nm : "";
+                            var sold = purSoldMap.TryGetValue((h.EntryNumber ?? 0, itemId), out var s) ? s : 0;
+                            var rem = (l.Qty ?? 0) - sold;
+                            return new PurItemInfo
+                            {
+                                ItemId = itemId,
+                                ItemName = itemName,
+                                Qty = l.Qty ?? 0,
+                                SoldQty = sold,
+                                RemainingQty = rem > 0 ? rem : 0,
+                                Lbs = l.Lbs ?? 0,
+                                Rate = l.Rate ?? 0
+                            };
+                        }).ToList()
+                        : new List<PurItemInfo>();
+
+                    return new PurEntryInfo
+                    {
+                        EntryNumber = h.EntryNumber ?? 0,
+                        Date = h.EntryDate.HasValue ? h.EntryDate.Value.ToString("yyyy-MM-dd") : "",
+                        TotalQty = h.Qty ?? 0,
+                        TotalRemainingQty = items.Sum(i => i.RemainingQty),
+                        PsdId = h.EntryRefNo,
+                        RefCode = h.EntryRefCode,
+                        Items = items
+                    };
+                }).ToList();
+
+                var purEntriesDropdown = PurEntriesForJs
+                    .OrderByDescending(e => e.Date)
+                    .Select(e => new
+                    {
+                        e.EntryNumber,
+                        DisplayText = "PUR-" + e.EntryNumber + 
+                                     (!string.IsNullOrEmpty(e.RefCode) ? " , " + e.RefCode : "")
+                    })
+                    .ToList();
+                PurchaseEntryList = new SelectList(purEntriesDropdown, "EntryNumber", "DisplayText");
+
+                var groupedSsdItems = ssdLines
+                    .GroupBy(x => x.EntryRefId!.Value)
+                    .ToDictionary(g => g.Key, g => g.ToList());
 
                 SsdEntriesForJs = ssdHeaders.Select(ssd =>
                 {
                     var items = new List<SsdItemInfo>();
                     double totalRemaining = 0;
 
-                    if (groupedSsdItems.ContainsKey(ssd.EntryId))
+                    if (groupedSsdItems.TryGetValue(ssd.EntryId, out var ssdLineList))
                     {
-                        foreach (var si in groupedSsdItems[ssd.EntryId])
+                        foreach (var si in ssdLineList)
                         {
-                            var sold = soldMap.ContainsKey((ssd.EntryId, si.ItemId ?? 0)) ? soldMap[(ssd.EntryId, si.ItemId ?? 0)] : 0;
+                            long itemId = si.ItemId ?? 0;
+                            string itemName = itemNameMap.TryGetValue(itemId, out var nm) ? nm : "";
+                            var sold = soldMap.TryGetValue((ssd.EntryId, itemId), out var s) ? s : 0;
                             var original = si.Qty ?? 0;
                             var rem = original - sold;
                             if (rem < 0) rem = 0;
@@ -1229,8 +1250,8 @@ namespace YIS.Pages.Sales
 
                             items.Add(new SsdItemInfo
                             {
-                                ItemId = si.ItemId ?? 0,
-                                ItemName = si.ItemName,
+                                ItemId = itemId,
+                                ItemName = itemName,
                                 OriginalQty = original,
                                 RemainingQty = rem,
                                 Rate = si.Rate ?? 0,
@@ -1250,6 +1271,7 @@ namespace YIS.Pages.Sales
                     return new SsdEntryInfo
                     {
                         EntryId = ssd.EntryId,
+                        EntryNumber = ssd.EntryNumber,
                         EntryDate = ssd.EntryDate,
                         CustomerId = custId,
                         PaymentMode = ssd.EntryAttribute2,
@@ -1269,13 +1291,11 @@ namespace YIS.Pages.Sales
                 var dropdownList = SsdEntriesForJs.Select(e => new
                 {
                     e.EntryId,
-                    DisplayText = $"SSD-{_context.Entries.Where(x => x.EntryId == e.EntryId).Select(x => x.EntryNumber).FirstOrDefault()}" +
+                    DisplayText = $"SSD-{e.EntryNumber}" +
                                   (!string.IsNullOrEmpty(e.RefCode) ? $" [{e.RefCode}]" : "") +
                                   " , Rs. " + (e.Items.Any() ? e.Items.First().Rate.ToString("F4") : "0.0000") + 
                                   (e.Items.Any() ? " , " + string.Join(", ", e.Items.Select(i => i.ItemName).Distinct()) : "")
                 }).ToList();
-
-                SalesSodaList = new SelectList(dropdownList, "EntryId", "DisplayText");
 
                 SalesSodaList = new SelectList(dropdownList, "EntryId", "DisplayText");
             }
