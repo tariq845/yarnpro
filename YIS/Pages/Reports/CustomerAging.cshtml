@@ -569,13 +569,35 @@
                                                 <td class="text-center font-monospace">
                                                     @if (!string.IsNullOrEmpty(item.RefCode) && item.RefCode != "-")
                                                     {
-                                                        <a href="/Sales/Entry?id=@item.EntryId" target="_blank" class="text-decoration-none text-primary fw-semibold" title="View Sale Entry in new tab">
-                                                            @item.RefCode <i class="bi bi-box-arrow-up-right ms-1 small" style="font-size: 8px;"></i>
-                                                        </a>
+                                                        if (item.LinkedPurEntryId.HasValue)
+                                                        {
+                                                            <a href="/Purchase/Entry?id=@item.LinkedPurEntryId" target="_blank" class="text-decoration-none text-dark fw-semibold" title="Open Purchase Entry PUR-@item.LinkedPurNumber">
+                                                                @item.RefCode
+                                                            </a>
+                                                        }
+                                                        else
+                                                        {
+                                                            <span class="fw-semibold">@item.RefCode</span>
+                                                        }
                                                     }
                                                     else
                                                     {
                                                         <span class="text-muted">-</span>
+                                                    }
+
+                                                    @if (item.LinkedPurEntryId.HasValue || (!string.IsNullOrEmpty(item.RefCode) && item.RefCode != "-"))
+                                                    {
+                                                        <div class="d-flex justify-content-center gap-1 mt-1 no-print">
+                                                            @if (item.LinkedPurEntryId.HasValue)
+                                                            {
+                                                                <a href="/Purchase/Entry?id=@item.LinkedPurEntryId" target="_blank" class="badge bg-warning bg-opacity-10 text-dark border border-warning text-decoration-none" title="Open Purchase Entry PUR-@item.LinkedPurNumber">
+                                                                    PUR <i class="bi bi-box-arrow-up-right" style="font-size: 8px;"></i>
+                                                                </a>
+                                                            }
+                                                            <a href="/Sales/Entry?id=@item.EntryId" target="_blank" class="badge bg-primary bg-opacity-10 text-primary border border-primary text-decoration-none" title="Open Sale Entry SAL-@item.InvoiceNumber">
+                                                                SAL <i class="bi bi-box-arrow-up-right" style="font-size: 8px;"></i>
+                                                            </a>
+                                                        </div>
                                                     }
                                                 </td>
                                                 <td class="text-end">@item.Qty.ToString("N2")</td>
